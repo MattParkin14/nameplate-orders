@@ -1,10 +1,57 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import BaseMaterialSelector from './BaseMaterialSelector';
 import AccentSelector from './AccentSelector';
 import StyleSelector from './StyleSelector';
 import FontSelector from './FontSelector';
 
+// Falls back to Cloudflare's "always passes" test key when no env var is set.
+const TURNSTILE_SITE_KEY =
+  import.meta.env.VITE_TURNSTILE_SITE_KEY || '1x00000000000000000000AA';
+
 const NameplateOrderForm = () => {
+  const turnstileRef = useRef(null);
+  const turnstileWidgetId = useRef(null);
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [honeypot, setHoneypot] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    const render = () => {
+      if (cancelled || !window.turnstile || !turnstileRef.current) return;
+      if (turnstileWidgetId.current !== null) return;
+      turnstileWidgetId.current = window.turnstile.render(turnstileRef.current, {
+        sitekey: TURNSTILE_SITE_KEY,
+        callback: (token) => setTurnstileToken(token),
+        'expired-callback': () => setTurnstileToken(''),
+        'error-callback': () => setTurnstileToken(''),
+      });
+    };
+    if (window.turnstile) {
+      render();
+    } else {
+      const interval = setInterval(() => {
+        if (window.turnstile) {
+          clearInterval(interval);
+          render();
+        }
+      }, 200);
+      return () => {
+        cancelled = true;
+        clearInterval(interval);
+      };
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const resetTurnstile = () => {
+    setTurnstileToken('');
+    if (window.turnstile && turnstileWidgetId.current !== null) {
+      window.turnstile.reset(turnstileWidgetId.current);
+    }
+  };
+
   const [formData, setFormData] = useState({
     // Contact Information
     nameFacebook: '',
@@ -49,8 +96,19 @@ const NameplateOrderForm = () => {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+
+    if (honeypot) {
+      setStatus({ loading: false, success: true, error: null });
+      return;
+    }
+
+    if (!turnstileToken) {
+      setStatus({ loading: false, success: false, error: 'Please complete the verification challenge before submitting.' });
+      return;
+    }
+
     setStatus({ loading: true, success: false, error: null });
-    
+
     try {
       const response = await fetch('https://holy-dew-6b09.lively-sea-9721.workers.dev/', {
         method: 'POST',
@@ -59,12 +117,13 @@ const NameplateOrderForm = () => {
           'Accept': 'application/json',
         },
         mode: 'cors',
-        body: JSON.stringify(formData)
+        body: JSON.stringify({ ...formData, turnstileToken })
       });
 
       const data = await response.json();
 
       if (!response.ok) {
+        resetTurnstile();
         throw new Error(data.error || 'Failed to submit form');
       }
 
@@ -91,6 +150,7 @@ const NameplateOrderForm = () => {
       });
 
     } catch (error) {
+      resetTurnstile();
       setStatus({
         loading: false,
         success: false,
@@ -106,7 +166,7 @@ const NameplateOrderForm = () => {
           <h2 className="text-2xl font-bold text-green-600 mb-4">Order Submitted Successfully!</h2>
           <p className="text-gray-600 mb-4">Thank you for your order. Your submission has been recorded and we'll be in touch soon.</p>
           <button
-            onClick={() => setStatus({ loading: false, success: false, error: null })}
+            onClick={() => { resetTurnstile(); setStatus({ loading: false, success: false, error: null }); }}
             className="bg-blue-600 text-white py-2 px-4 rounded-md hover:bg-blue-700 transition-colors"
           >
             Submit Another Order
@@ -308,12 +368,28 @@ const NameplateOrderForm = () => {
           </div>
         </div>
 
+        {/* Honeypot field — hidden from real users, bots tend to fill it. */}
+        <div aria-hidden="true" style={{ position: 'absolute', left: '-10000px', top: 'auto', width: '1px', height: '1px', overflow: 'hidden' }}>
+          <label htmlFor="company_website">Leave this field blank</label>
+          <input
+            type="text"
+            id="company_website"
+            name="company_website"
+            tabIndex={-1}
+            autoComplete="off"
+            value={honeypot}
+            onChange={(e) => setHoneypot(e.target.value)}
+          />
+        </div>
+
+        <div ref={turnstileRef} className="flex justify-center" />
+
         <button
           type="submit"
-          disabled={status.loading}
+          disabled={status.loading || !turnstileToken}
           className={`w-full py-2 px-4 rounded-md transition-colors ${
-            status.loading 
-              ? 'bg-gray-400 cursor-not-allowed' 
+            status.loading || !turnstileToken
+              ? 'bg-gray-400 cursor-not-allowed'
               : 'bg-blue-600 hover:bg-blue-700 text-white'
           }`}
         >
